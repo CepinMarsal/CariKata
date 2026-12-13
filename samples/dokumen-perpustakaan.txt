@@ -1,0 +1,3 @@
+Sistem informasi perpustakaan digunakan untuk mengelola data buku dan anggota.
+Pengguna dapat mencari buku, melihat ketersediaan, dan melakukan peminjaman.
+Pengelolaan data yang baik membantu pelayanan perpustakaan.
