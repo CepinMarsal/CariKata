@@ -1,11 +1,1 @@
-fastapi>=0.115,<1
-uvicorn[standard]>=0.30,<1
-python-multipart>=0.0.9
-PyMuPDF>=1.24
-python-docx>=1.1
-charset-normalizer>=3.3
-Sastrawi>=1.0.1
-python-dotenv>=1.0
-numpy>=1.26
-scikit-learn>=1.4
-pytest>=8.0
+fastapi==0.115.12\nuvicorn[standard]==0.34.0\npython-multipart==0.0.20\npymupdf==1.25.3\npython-docx==1.1.2\n

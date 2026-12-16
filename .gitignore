@@ -1,18 +1,50 @@
+
 # Python
-__pycache__/
+**/__pycache__/
 *.py[cod]
-.venv/
+*.pyo
+*.pyd
+
+# Virtual environments
+**/.venv/
+**/venv/
+**/env/
+
+# Environment variables
 .env
+.env.*
+!.env.example
+
+# Python cache and testing
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Backend storage
+backend/storage/*
+!backend/storage/.gitkeep
 
 # Node
-node_modules/
-dist/
+**/node_modules/
 
-# Local documents and generated data
-backend/data/documents/*
-!backend/data/documents/.gitkeep
+# Build
+**/dist/
+**/build/
 
-# OS/editor
-.DS_Store
+# Logs
+*.log
+npm-debug.log*
+
+# IDE
 .vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
