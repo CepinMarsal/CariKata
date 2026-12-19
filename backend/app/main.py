@@ -1,5 +1,5 @@
 from pathlib import Path
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from app.services.documents import DocumentService
 from app.services.search import SearchService
@@ -19,6 +19,16 @@ def health():
 def list_documents():
     return documents.list()
 
+@app.get("/api/documents/{doc_id}/preview")
+def preview_saved_document(doc_id: int):
+    try:
+        result = documents.preview_saved(doc_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc))
+    if result is None:
+        raise HTTPException(404, "Dokumen tidak ditemukan")
+    return result
+
 @app.get("/api/documents/{doc_id}/analysis")
 def analyze_document(doc_id: int):
     result = searcher.analyze_document(doc_id)
@@ -27,9 +37,9 @@ def analyze_document(doc_id: int):
     return result
 
 @app.post("/api/documents")
-async def upload_document(file: UploadFile = File(...)):
+async def upload_document(file: UploadFile = File(...), relative_path: str | None = Form(None)):
     try:
-        return await documents.add(file)
+        return await documents.add(file, relative_path)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 
@@ -44,4 +54,10 @@ def search(payload: dict):
     query = str(payload.get("query", "")).strip()
     if not query:
         raise HTTPException(400, "Query tidak boleh kosong")
-    return searcher.search(query, min(max(int(payload.get("limit", 10)), 1), 50))
+    try:
+        mu = float(payload.get("mu", 1500))
+        if mu <= 0 or not __import__("math").isfinite(mu):
+            raise ValueError("μ harus berupa angka positif.")
+        return searcher.search(query, min(max(int(payload.get("limit", 10)), 1), 50), mu)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc))

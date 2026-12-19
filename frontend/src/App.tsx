@@ -16,8 +16,13 @@ type TermDetail = {
   term: string;
   tf_document: number;
   cf_collection: number;
-  collection_probability: number;
-  probability: number;
+  collection_probability: number | null;
+  probability: number | null;
+  log_probability: number | null;
+  status: string;
+  document_length: number;
+  collection_length: number;
+  mu: number;
 };
 
 type SearchResult = {
@@ -38,6 +43,7 @@ type QueryPreprocessing = {
   token_count: number;
   filtered_count: number;
   root_word_total: number;
+  removed_tokens: { token: string; reason: string }[];
 };
 
 type SearchMeta = {
@@ -47,6 +53,7 @@ type SearchMeta = {
   mu?: number;
   collection_length?: number;
   method?: string;
+  term_status?: { term: string; status: string }[];
 };
 
 type Analysis = {
@@ -61,6 +68,7 @@ type Analysis = {
   token_count: number;
   filtered_count: number;
   root_word_total: number;
+  removed_tokens: { token: string; reason: string }[];
   unique_root_words: number;
 };
 
@@ -84,6 +92,19 @@ function formatSize(bytes: number): string {
 function getExtension(filename: string): string {
   const parts = filename.split('.');
   return parts.length > 1 ? parts.pop()!.toLowerCase() : '';
+}
+
+function downloadData(filename: string, content: string, type: string) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const link = document.createElement('a'); link.href = url; link.download = filename; link.click(); URL.revokeObjectURL(url);
+}
+
+function exportRows(rows: Record<string, unknown>[], format: 'csv' | 'json', filename: string) {
+  if (format === 'json') return downloadData(`${filename}.json`, JSON.stringify(rows, null, 2), 'application/json');
+  const keys = Array.from(new Set(rows.flatMap((row) => Object.keys(row))));
+  const csv = [keys, ...rows.map((row) => keys.map((key) => row[key] ?? ''))]
+    .map((row) => row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+  downloadData(`${filename}.csv`, csv, 'text/csv;charset=utf-8');
 }
 
 function describeEcsTransition(original: string, stemmed: string): string {
@@ -354,6 +375,7 @@ export default function App() {
 
   // Search state
   const [query, setQuery] = useState('');
+  const [muInput, setMuInput] = useState('1500');
   const [hasSearched, setHasSearched] = useState(false);
   const [results, setResults] = useState<SearchResult[]>([]);
   const [searchMeta, setSearchMeta] = useState<SearchMeta | null>(null);
@@ -373,6 +395,7 @@ export default function App() {
   const [showAllTokens, setShowAllTokens] = useState(false);
   const [showAllFiltered, setShowAllFiltered] = useState(false);
   const [showAllStemmed, setShowAllStemmed] = useState(false);
+  const [preview, setPreview] = useState<{ filename: string; text: string } | null>(null);
 
   const navWrapRef = useRef<HTMLDivElement | null>(null);
   const dragDepthRef = useRef(0);
@@ -459,7 +482,9 @@ export default function App() {
         setUploadProgress(`Mengunggah ${i + 1} dari ${validFiles.length}: ${file.name}`);
 
         const body = new FormData();
-        body.append('file', file);
+        const relativePath = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
+        body.append('file', file, relativePath || file.name);
+        if (relativePath) body.append('relative_path', relativePath);
 
         try {
           const r = await fetch(`${API}/documents`, { method: 'POST', body });
@@ -554,6 +579,11 @@ export default function App() {
       });
       return;
     }
+    const mu = Number(muInput);
+    if (!Number.isFinite(mu) || mu <= 0) {
+      setNotice({ tone: 'warning', text: 'μ harus berupa angka positif.' });
+      return;
+    }
 
     setBusy(true);
     setNotice(null);
@@ -561,7 +591,7 @@ export default function App() {
       const r = await fetch(`${API}/search`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: trimmed, limit: 50 }),
+        body: JSON.stringify({ query: trimmed, limit: 50, mu }),
       });
       const d = await r.json();
       if (!r.ok) throw new Error(d.detail || 'Pencarian gagal diproses.');
@@ -576,6 +606,7 @@ export default function App() {
         mu: d.mu,
         collection_length: d.collection_length,
         method: d.method,
+        term_status: d.term_status || [],
       });
 
       if (d.message) {
@@ -586,6 +617,21 @@ export default function App() {
         tone: 'error',
         text: err instanceof Error ? err.message : 'Pencarian gagal. Periksa koneksi backend.',
       });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openDocumentPreview(doc: Doc) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const response = await fetch(`${API}/documents/${doc.id}/preview`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || 'Isi dokumen gagal dimuat.');
+      setPreview(data);
+    } catch (err) {
+      setNotice({ tone: 'error', text: err instanceof Error ? err.message : 'Isi dokumen gagal dimuat.' });
     } finally {
       setBusy(false);
     }
@@ -805,21 +851,6 @@ export default function App() {
                 <span>Analisis Teks</span>
               </button>
 
-              <label className="menu-card-btn upload-menu-btn">
-                <IconUpload />
-                <span>Unggah Dokumen</span>
-                <input
-                  type="file"
-                  className="file-input-hidden"
-                  accept=".pdf,.docx,.txt"
-                  multiple
-                  onChange={(e) => {
-                    setMenuOpen(false);
-                    handleFileInput(e);
-                  }}
-                  disabled={busy}
-                />
-              </label>
             </div>
           </nav>
         )}
@@ -836,15 +867,6 @@ export default function App() {
           <div className={`white-panel alert alert-${notice.tone}`} role="status" aria-live="polite">
             <div className="alert-body">{notice.text}</div>
             <div className="alert-actions">
-              {backendOnline === false && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={loadDocuments}
-                >
-                  Coba Lagi
-                </button>
-              )}
               <button
                 type="button"
                 className="btn btn-icon-close"
@@ -866,8 +888,7 @@ export default function App() {
                   <span className="eyebrow">Temu Balik Informasi · ECS &amp; Dirichlet LM</span>
                   <h1>Pencarian Dokumen</h1>
                   <p>
-                    Cari dokumen berdasarkan relevansi probabilistik menggunakan Language Model
-                    Dirichlet Smoothing dan Enhanced Confix Stripping (ECS).
+                    Temukan dokumen yang relevan dari koleksi menggunakan kata kunci.
                   </p>
                 </div>
 
@@ -927,8 +948,14 @@ export default function App() {
                 </button>
               </form>
 
+              <div className="mu-controls">
+                <label htmlFor="mu-input">Parameter μ</label>
+                <input id="mu-input" type="number" min="0.000001" step="any" value={muInput} onChange={(e) => setMuInput(e.target.value)} />
+                <input aria-label="Atur μ" type="range" min="1" max="5000" step="1" value={Math.max(1, Math.min(5000, Number(muInput) || 1))} onChange={(e) => setMuInput(e.target.value)} />
+                <button type="button" className="btn btn-sm" onClick={() => setMuInput('1500')}>Reset μ</button>
+              </div>
               <div className="search-hint">
-                <span>Tekan Enter untuk mencari · Mendukung multi-unggah PDF, DOCX, TXT</span>
+                <span>Tekan Enter untuk mencari</span>
                 <span>Koleksi aktif: {docs.length} dokumen</span>
               </div>
             </section>
@@ -964,7 +991,7 @@ export default function App() {
                       <span className="stage-label">2. Tokenizing ({searchMeta.query_preprocessing.token_count})</span>
                       <div className="stage-chips">
                         {searchMeta.query_preprocessing.tokens.map((t, i) => (
-                          <code className="token-chip" key={`qt-${i}`}>{t}</code>
+                          <span className="token-state" key={`qt-${i}`}><code className="token-chip">{t}</code><small className={searchMeta.query_preprocessing?.removed_tokens.some((item) => item.token === t) ? 'status-badge removed' : 'status-badge found'}>{searchMeta.query_preprocessing?.removed_tokens.some((item) => item.token === t) ? 'stopword' : 'dipertahankan'}</small></span>
                         ))}
                       </div>
                     </div>
@@ -1024,6 +1051,7 @@ export default function App() {
                     )}
                     {typeof searchMeta.mu === 'number' && <span>μ = {searchMeta.mu}</span>}
                   </div>
+                  <div className="query-status-list">{searchMeta.term_status?.map((item, i) => <span className={`status-badge ${item.status}`} key={`${item.term}-${i}`}>{item.term}: {item.status === 'oov' ? 'OOV' : 'ditemukan di koleksi'}</span>)}{searchMeta.query_preprocessing?.removed_tokens.map((item, i) => <span className="status-badge removed" key={`removed-${i}`} title="Dihapus oleh stopword filter">{item.token}: dihapus karena stopword</span>)}</div>
                 </div>
               </section>
             )}
@@ -1033,6 +1061,9 @@ export default function App() {
                 <div className="white-panel section-bar">
                   <h2>Hasil Pemeringkatan Dokumen</h2>
                   <span className="section-count">{results.length} dokumen diurutkan berdasarkan Log-Score tertinggi</span>
+                  <button type="button" className="btn btn-sm" onClick={() => window.print()}>Print</button>
+                  <button type="button" className="btn btn-sm" onClick={() => exportRows(results.flatMap(r => r.term_details.map(t => ({ filename: r.filename, query: searchMeta?.query, score: r.score, ...t }))), 'csv', 'rincian-skor-query')}>CSV Skor</button>
+                  <button type="button" className="btn btn-sm" onClick={() => exportRows(results.flatMap(r => r.term_details.map(t => ({ filename: r.filename, query: searchMeta?.query, score: r.score, ...t }))), 'json', 'rincian-skor-query')}>JSON Skor</button>
                 </div>
 
                 <div className="card-list">
@@ -1101,6 +1132,7 @@ export default function App() {
 
                         {isExpanded && (
                           <div className="formula-panel">
+                            <div className="score-parameters">|D| = {r.document_length} · |C| = {searchMeta?.collection_length ?? 0} · μ = {searchMeta?.mu ?? 1500} · Log-Score = {r.score.toFixed(6)}</div>
                             <DirichletEquationBlock
                               mu={searchMeta?.mu ?? 1500}
                               collectionLength={searchMeta?.collection_length}
@@ -1114,14 +1146,14 @@ export default function App() {
                                 <div className="eq-display eq-wrap">
                                   <span className="eq-fn">Log-Score</span>
                                   <span className="eq-eq">=</span>
-                                  {r.term_details.map((t, idx) => (
+                                  {r.term_details.filter((t) => t.status !== 'oov').map((t, idx) => (
                                     <span className="eq-inline-term" key={`sub-${idx}`}>
                                       {idx > 0 && <span className="eq-op">+</span>}
                                       <span className="eq-fn">ln</span>
                                       <span className="eq-paren">(</span>
                                       <span className="eq-frac">
                                         <span className="eq-num">
-                                          {t.tf_document} + {searchMeta?.mu ?? 1500} ⋅ {t.collection_probability.toFixed(6)}
+                                          {t.tf_document} + {searchMeta?.mu ?? 1500} ⋅ {t.collection_probability?.toFixed(6) ?? '—'}
                                         </span>
                                         <span className="eq-den">
                                           {r.document_length} + {searchMeta?.mu ?? 1500}
@@ -1150,15 +1182,14 @@ export default function App() {
                                 </thead>
                                 <tbody>
                                   {r.term_details.map((t, j) => {
-                                    const lnProb = Math.log(Math.max(t.probability, 1e-300));
                                     return (
                                       <tr key={`${t.term}-${j}`}>
-                                        <td className="mono">{t.term}</td>
+                                        <td className="mono">{t.term} <span className={`status-badge ${t.status}`}>{t.status === 'found' ? 'ditemukan' : t.status === 'not_in_document' ? 'tidak ada di dokumen' : 'OOV'}</span></td>
                                         <td>{t.tf_document}</td>
                                         <td>{t.cf_collection}</td>
-                                        <td className="mono">{t.collection_probability.toFixed(8)}</td>
-                                        <td className="mono">{t.probability.toFixed(8)}</td>
-                                        <td className="mono">{lnProb.toFixed(6)}</td>
+                                        <td className="mono">{t.collection_probability?.toFixed(8) ?? '—'}</td>
+                                        <td className="mono">{t.probability?.toFixed(8) ?? '—'}</td>
+                                        <td className="mono">{t.log_probability?.toFixed(6) ?? '—'}</td>
                                       </tr>
                                     );
                                   })}
@@ -1236,18 +1267,6 @@ export default function App() {
                   </p>
                 </div>
 
-                <label className="btn btn-primary">
-                  <IconUpload />
-                  <span>Unggah Banyak Dokumen</span>
-                  <input
-                    type="file"
-                    className="file-input-hidden"
-                    accept=".pdf,.docx,.txt"
-                    multiple
-                    onChange={handleFileInput}
-                    disabled={busy}
-                  />
-                </label>
               </div>
             </section>
 
@@ -1282,6 +1301,7 @@ export default function App() {
                   disabled={busy}
                 />
               </label>
+              <label className="btn btn-accent"><span>Pilih Folder</span><input type="file" className="file-input-hidden" accept=".pdf,.docx,.txt" multiple {...{ webkitdirectory: '' }} onChange={handleFileInput} disabled={busy} /></label>
             </section>
 
             <section className="white-panel toolbar">
@@ -1323,6 +1343,15 @@ export default function App() {
                         </span>
                       </div>
                       <div className="doc-actions">
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => openDocumentPreview(d)}
+                          disabled={busy}
+                        >
+                          <IconFolder />
+                          <span>{busy ? 'Memuat…' : 'Baca'}</span>
+                        </button>
                         <button
                           type="button"
                           className="btn btn-sm"
@@ -1430,6 +1459,10 @@ export default function App() {
                     <strong>{docStemChangedCount.toLocaleString('id-ID')}</strong>
                   </div>
                   <div className="white-panel stat-card">
+                    <small>Total Kata Dasar Setelah ECS</small>
+                    <strong>{analysis.root_word_total.toLocaleString('id-ID')}</strong>
+                  </div>
+                  <div className="white-panel stat-card">
                     <small>Kata Dasar Unik</small>
                     <strong>{analysis.unique_root_words.toLocaleString('id-ID')}</strong>
                   </div>
@@ -1458,9 +1491,7 @@ export default function App() {
                   <div className="token-cloud">
                     {(showAllTokens ? analysis.tokens : analysis.tokens.slice(0, 120)).map(
                       (w, i) => (
-                        <code className="token-chip" key={`${w}-${i}`}>
-                          {w}
-                        </code>
+                        <span className="token-state" key={`${w}-${i}`}><code className="token-chip">{w}</code><small className={analysis.removed_tokens.some((item) => item.token === w) ? 'status-badge removed' : 'status-badge found'}>{analysis.removed_tokens.some((item) => item.token === w) ? 'stopword' : 'dipertahankan'}</small></span>
                       ),
                     )}
                   </div>
@@ -1601,6 +1632,7 @@ export default function App() {
                         Distribusi kemunculan setiap kata dasar pada dokumen "{analysis.filename}".
                       </p>
                     </div>
+                    <div className="export-actions"><button type="button" className="btn btn-sm" onClick={() => exportRows(sortedRootWords.map(([term, frequency]) => ({ filename: analysis.filename, term, frequency })), 'csv', 'frekuensi-kata-dasar')}>CSV</button><button type="button" className="btn btn-sm" onClick={() => exportRows(sortedRootWords.map(([term, frequency]) => ({ filename: analysis.filename, term, frequency })), 'json', 'frekuensi-kata-dasar')}>JSON</button><button type="button" className="btn btn-sm" onClick={() => window.print()}>Print</button></div>
                     <div>
                       <label htmlFor="root-filter" className="sr-only">
                         Cari kata dasar
@@ -1671,6 +1703,11 @@ export default function App() {
         </footer>
       </main>
 
+      {preview && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="preview-title" onClick={(e) => { if (e.target === e.currentTarget) setPreview(null); }}>
+          <div className="white-panel preview-modal"><div className="preview-heading"><div><h2 id="preview-title">Baca Dokumen</h2><strong className="preview-filename">{preview.filename}</strong><span className="preview-format">{getExtension(preview.filename).toUpperCase()} · Teks asli hasil ekstraksi, sebelum preprocessing</span></div><button className="btn btn-sm" onClick={() => setPreview(null)}>Tutup</button></div><pre>{preview.text}</pre></div>
+        </div>
+      )}
       {deleteTarget && (
         <div
           className="modal-backdrop"

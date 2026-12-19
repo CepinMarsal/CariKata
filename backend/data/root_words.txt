@@ -91,6 +91,8 @@ tarik
 tulis
 ukur
 ubah
+laku
+temu
 uji
 usaha
 waktu

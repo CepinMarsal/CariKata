@@ -1,4 +1,5 @@
 import sqlite3
+from io import BytesIO
 from pathlib import Path
 from datetime import datetime, timezone
 from fastapi import UploadFile
@@ -27,8 +28,31 @@ class DocumentService:
             return "\n".join(p.text for p in WordDocument(path).paragraphs)
         raise ValueError("Gunakan file PDF, DOCX, atau TXT.")
 
-    async def add(self, upload: UploadFile):
-        filename = Path(upload.filename or "dokumen").name
+    def extract_bytes(self, filename: str, data: bytes):
+        suffix = Path(filename).suffix.lower()
+        if suffix == ".txt":
+            return data.decode("utf-8", errors="replace")
+        if suffix == ".pdf":
+            with fitz.open(stream=data, filetype="pdf") as pdf:
+                return "\n".join(page.get_text() for page in pdf)
+        if suffix == ".docx":
+            return "\n".join(p.text for p in WordDocument(BytesIO(data)).paragraphs)
+        raise ValueError("Gunakan file PDF, DOCX, atau TXT.")
+
+    def preview_saved(self, doc_id: int):
+        with self.connect() as con:
+            row = con.execute("SELECT filename,stored FROM docs WHERE id=?", (doc_id,)).fetchone()
+        if not row:
+            return None
+        path = self.storage / row["stored"]
+        if not path.is_file():
+            raise ValueError("File sumber dokumen tidak ditemukan di penyimpanan.")
+        return {"filename": row["filename"], "text": self.extract_bytes(row["filename"], path.read_bytes())}
+
+    async def add(self, upload: UploadFile, relative_path: str | None = None):
+        filename = (relative_path or upload.filename or "dokumen").replace("\\", "/").lstrip("/")
+        if ".." in Path(filename).parts:
+            filename = Path(filename).name
         suffix = Path(filename).suffix.lower()
         if suffix not in {".pdf", ".docx", ".txt"}:
             raise ValueError("Format tidak didukung. Gunakan PDF, DOCX, atau TXT.")
